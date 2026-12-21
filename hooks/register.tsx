@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, ThemeSetArgs } from 'claude-code'
+import type { EngineInterface, Register, ThemeSetArgs } from 'claude-code'
 
 import * as dayPalette from './cypresses-day/palette'
 import { SCENE as dayScene } from './cypresses-day/scene'
@@ -28,27 +28,38 @@ const choice = atom({ plugin: 'theme-switcher', key: 'choice' } as const, 'eveni
 const DEFAULT = 'default'
 const pick = (id: unknown) => THEMES.find(t => t.id === id) ?? THEMES[0]!
 
+// Put the saved pick on: a theme, or Claude's own look for Default.
+async function apply($: EngineInterface) {
+  const stored = await $.store.get('theme')
+  if (stored === DEFAULT) {
+    await update($, choice, () => DEFAULT)
+    await $.theme.clear()
+    return undefined
+  }
+  const theme = pick(stored)
+  await update($, choice, () => theme.id)
+  return { theme, set: await $.theme.set(theme.look) }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'themes', description: 'Open the panel that switches the background' })
-    const stored = await $.store.get('theme')
-    // Default is Claude's own look: set nothing, and open the panel so the way back is in sight.
-    if (stored === DEFAULT) {
-      await update($, choice, () => DEFAULT)
-      void $.ui.open({ id: PANE, title: 'Themes' })
-      return next(e)
-    }
-    const theme = pick(stored)
-    await update($, choice, () => theme.id)
-    const set = await $.theme.set(theme.look)
-    // Open the panel in every session, so the switch is in sight; close it with its own mark, reopen with /themes.
-    void $.ui.open({ id: PANE, title: 'Themes' })
-
-    if (!set.isDrawn && e.surface !== 'terminal') {
-      $.ui.toast(`${theme.name} isn't showing: ${set.reason}`)
-    }
-
+    await apply($)
     return next(e)
+  })
+
+  // The app joins the session after it starts. Apply the pick again then, so it wins over any other theme set at the start,
+  // and open the panel, which can't open before the app is there. Close it with its own mark, reopen with /themes.
+  on('session.attach', async ($, e, next) => {
+    const joined = await next(e)
+    if (e.surface === 'desktop') {
+      const put = await apply($)
+      void $.ui.open({ id: PANE, title: 'Themes' })
+      if (put !== undefined && !put.set.isDrawn) {
+        $.ui.toast(`${put.theme.name} isn't showing: ${put.set.reason}`)
+      }
+    }
+    return joined
   })
 
   on('command.run', { command: 'themes' }, async $ => {

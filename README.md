@@ -16,7 +16,7 @@ All five paintings are in the public domain. The backgrounds are vector redrawin
 
 You need the Claude desktop app with Claude Code 2.1.326 or later (type `/status` in a Code session to check), and the `claude` command in a terminal.
 
-    claude plugin marketplace add THEschildkrote/theme-switcher
+    claude plugin marketplace add agchua/theme-switcher
     claude plugin install theme-switcher@theme-switcher
 
 Restart the app and open a new Code session. The Themes panel opens beside the chat; press a button to change the background. Default gives Claude's own look back. Your pick is kept for new sessions. Close the panel with its own mark and bring it back with `/themes`.

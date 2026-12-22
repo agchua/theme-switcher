@@ -1,6 +1,36 @@
 import { expect, test } from 'claude-code/testing'
 
-test('the panel has a button per theme and a press switches to it', async ($, on) => {
+const BAND = {
+  plugin: 'theme-switcher',
+  component: 'AbovePrompt',
+  requestId: 'band',
+  surface: 'desktop',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false } as never,
+} as const
+
+// The picker shows only once /themes has opened it: seed that, and a saved pick of Snow.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const opened = (on: any) => {
+  const held: Record<string, { value: unknown; version: number }> = {
+    isOpen: { value: true, version: 1 },
+    choice: { value: 'evening-snow', version: 1 },
+  }
+  on('state.get', (_$: unknown, e: { key: string }) => ({ value: held[e.key] }))
+  on('state.set', (_$: unknown, e: { key: string; value: unknown }) => {
+    const version = (held[e.key]?.version ?? 0) + 1
+    held[e.key] = { value: e.value, version }
+    return { value: { isSet: true, version } }
+  })
+}
+
+test('the picker row is hidden until /themes opens it', async $ => {
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('the picker row has a button per theme and a press switches to it', async ($, on) => {
+  opened(on)
   const saved: unknown[] = []
   on('store.set', (_$, e) => {
     saved.push(e.value)
@@ -11,17 +41,18 @@ test('the panel has a button per theme and a press switches to it', async ($, on
     scenes.push(e.backdrop?.scene)
     return { value: { isDrawn: true as const, requestId: 'test' } }
   })
-  const ui = await $.ui.mount({ plugin: 'theme-switcher', component: 'Pane', requestId: 'themes', surface: 'desktop', props: {} as never })
-  expect(await ui.findAll({ type: 'Button' })).toHaveLength(6)
+  const ui = await $.ui.mount(BAND)
+  // five themes, Off, close
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(7)
 
   await ui.press({ key: 'red-fuji' })
   expect(saved).toEqual(['red-fuji'])
   expect(scenes).toEqual(['red-fuji'])
-  expect((await ui.find({ key: 'red-fuji' }))?.text).toContain('(on)')
   await ui.unmount()
 })
 
-test('Default takes the picture off and is remembered', async ($, on) => {
+test('Off takes the picture off and is remembered', async ($, on) => {
+  opened(on)
   const saved: unknown[] = []
   let cleared = 0
   on('store.set', (_$, e) => {
@@ -32,11 +63,10 @@ test('Default takes the picture off and is remembered', async ($, on) => {
     cleared++
     return { value: { isCleared: true } as never }
   })
-  const ui = await $.ui.mount({ plugin: 'theme-switcher', component: 'Pane', requestId: 'themes', surface: 'desktop', props: {} as never })
+  const ui = await $.ui.mount(BAND)
   await ui.press({ key: 'default' })
   expect(saved).toEqual(['default'])
   expect(cleared).toBe(1)
-  expect((await ui.find({ key: 'default' }))?.text).toContain('(on)')
   await ui.unmount()
 })
 

@@ -15,47 +15,59 @@ import { SCENE as fujiScene } from './red-fuji/scene'
 type Id = 'evening-snow' | 'cypresses-evening' | 'cypresses-day' | 'red-fuji' | 'faceted-sea'
 
 // Each theme's colors and how thin its glass panels are; thin and unblurred, or the picture reads as one flat color.
-const THEMES: { id: Id; name: string; look: ThemeSetArgs }[] = [
-  { id: 'evening-snow', name: 'Evening snow', look: { colors: snowPalette.colors, backdrop: { scene: 'evening-snow', glass: { blur: 0, opacity: 0.48 } } } },
-  { id: 'cypresses-evening', name: 'Cypresses at evening', look: { colors: eveningPalette.colors, backdrop: { scene: 'cypresses-evening', glass: { blur: 0, opacity: 0.42 } } } },
-  { id: 'cypresses-day', name: 'Cypresses by day', look: { colors: dayPalette.colors, backdrop: { scene: 'cypresses-day', glass: { blur: 0, opacity: 0.52 } } } },
-  { id: 'red-fuji', name: 'Red Fuji', look: { colors: fujiPalette.colors, backdrop: { scene: 'red-fuji', glass: { blur: 0, opacity: 0.32 } } } },
-  { id: 'faceted-sea', name: 'The ship', look: { colors: seaPalette.colors, backdrop: { scene: 'faceted-sea', glass: { blur: 0, opacity: 0.15 } } } },
+// `short` is the label in the picker row above the prompt.
+const THEMES: { id: Id; name: string; short: string; look: ThemeSetArgs }[] = [
+  { id: 'evening-snow', name: 'Evening snow', short: 'Snow', look: { colors: snowPalette.colors, backdrop: { scene: 'evening-snow', glass: { blur: 0, opacity: 0.48 } } } },
+  { id: 'cypresses-evening', name: 'Cypresses at evening', short: 'Dusk', look: { colors: eveningPalette.colors, backdrop: { scene: 'cypresses-evening', glass: { blur: 0, opacity: 0.42 } } } },
+  { id: 'cypresses-day', name: 'Cypresses by day', short: 'Day', look: { colors: dayPalette.colors, backdrop: { scene: 'cypresses-day', glass: { blur: 0, opacity: 0.52 } } } },
+  { id: 'red-fuji', name: 'Red Fuji', short: 'Fuji', look: { colors: fujiPalette.colors, backdrop: { scene: 'red-fuji', glass: { blur: 0, opacity: 0.32 } } } },
+  { id: 'faceted-sea', name: 'The ship', short: 'Ship', look: { colors: seaPalette.colors, backdrop: { scene: 'faceted-sea', glass: { blur: 0, opacity: 0.15 } } } },
 ]
-const PANE = 'themes'
 const choice = atom({ plugin: 'theme-switcher', key: 'choice' } as const, 'evening-snow')
+const isOpen = atom({ plugin: 'theme-switcher', key: 'isOpen' } as const, false)
 
 const DEFAULT = 'default'
 const pick = (id: unknown) => THEMES.find(t => t.id === id) ?? THEMES[0]!
 
-// Put the saved pick on: a theme, or Claude's own look for Default.
-async function apply($: EngineInterface) {
+// Put the saved pick on: a theme, or Claude's own look for Default. `when` names the step in the log line.
+async function apply($: EngineInterface, when: string) {
   const stored = await $.store.get('theme')
   if (stored === DEFAULT) {
     await update($, choice, () => DEFAULT)
     await $.theme.clear()
+    $.ui.log(`theme-switcher ${when}: saved pick is Default, background cleared`, { to: 'debug' })
     return undefined
   }
   const theme = pick(stored)
   await update($, choice, () => theme.id)
-  return { theme, set: await $.theme.set(theme.look) }
+  const set = await $.theme.set(theme.look)
+  return { theme, stored, set }
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'themes', description: 'Open the panel that switches the background' })
-    await apply($)
+    await $.command.register({ name: 'themes', description: 'Show or hide the theme picker above the prompt' })
+    const put = await apply($, 'start')
+    if (put !== undefined) {
+      $.ui.log(`theme-switcher start: saved=${String(put.stored)} applied=${put.theme.id} drawn=${put.set.isDrawn}${put.set.isDrawn ? '' : ` (${put.set.reason})`}`, { to: 'debug' })
+    }
     return next(e)
   })
 
-  // The app joins the session after it starts. Apply the pick again then, so it wins over any other theme set at the start,
-  // and open the panel, which can't open before the app is there. Close it with its own mark, reopen with /themes.
+  // The app joins the session after it starts. Apply the pick again then, so it wins over any other theme set at the start.
+  // ponytail: logs to the transcript on every app attach while we diagnose the blank-at-idle bug; switch to { to: 'debug' } once fixed.
   on('session.attach', async ($, e, next) => {
     const joined = await next(e)
-    if (e.surface === 'desktop') {
-      const put = await apply($)
-      void $.ui.open({ id: PANE, title: 'Themes' })
-      if (put !== undefined && !put.set.isDrawn) {
+    if (e.surface !== 'desktop') {
+      $.ui.log(`theme-switcher attach: surface=${e.surface}, skipped (desktop only)`, { to: 'debug' })
+      return joined
+    }
+    const put = await apply($, 'attach')
+    if (put === undefined) {
+      $.ui.log('theme-switcher attach: saved pick is Default, so no background')
+    } else {
+      $.ui.log(`theme-switcher attach: saved=${String(put.stored)} applied=${put.theme.id} drawn=${put.set.isDrawn}${put.set.isDrawn ? '' : ` (${put.set.reason})`}`)
+      if (!put.set.isDrawn) {
         $.ui.toast(`${put.theme.name} isn't showing: ${put.set.reason}`)
       }
     }
@@ -63,40 +75,34 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'themes' }, async $ => {
-    await $.ui.open({ id: PANE, title: 'Themes' })
-
-    return { text: 'Themes panel opened.' }
+    const open = !(await read($, isOpen))
+    await update($, isOpen, () => open)
+    return { text: open ? 'Theme picker shown above the prompt.' : 'Theme picker hidden.' }
   })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+  // One compact row above the prompt: a button per theme, Default, and a close mark. /themes toggles it.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey || !(await read($, isOpen))) {
+      return next(e)
+    }
     const { Box, Button, Text } = $.ui.resolve(e)
     const now = await read($, choice)
+    const choose = async (id: string) => {
+      await $.store.set('theme', id)
+      await update($, choice, () => id)
+      const t = THEMES.find(x => x.id === id)
+      if (t === undefined) await $.theme.clear()
+      else await $.theme.set(t.look)
+    }
 
     return (
-      <Box flexDirection="column" gap="sm">
-        <Text dimColor>Pick a background. It changes at once and new sessions keep it.</Text>
+      <Box gap="sm" alignItems="center">
+        <Text dimColor>Theme</Text>
         {THEMES.map(t => (
-          <Button
-            key={t.id}
-            label={t.id === now ? `${t.name}  (on)` : t.name}
-            variant={t.id === now ? 'primary' : 'secondary'}
-            onPress={async () => {
-              await $.store.set('theme', t.id)
-              await update($, choice, () => t.id)
-              await $.theme.set(t.look)
-            }}
-          />
+          <Button key={t.id} label={t.short} variant={t.id === now ? 'primary' : 'secondary'} onPress={() => choose(t.id)} />
         ))}
-        <Button
-          key={DEFAULT}
-          label={now === DEFAULT ? 'Default (Claude\'s own look)  (on)' : 'Default (Claude\'s own look)'}
-          variant={now === DEFAULT ? 'primary' : 'secondary'}
-          onPress={async () => {
-            await $.store.set('theme', DEFAULT)
-            await update($, choice, () => DEFAULT)
-            await $.theme.clear()
-          }}
-        />
+        <Button key={DEFAULT} label="Off" variant={now === DEFAULT ? 'primary' : 'secondary'} onPress={() => choose(DEFAULT)} />
+        <Button key="close" label="×" variant="secondary" onPress={() => update($, isOpen, () => false)} />
       </Box>
     )
   })
